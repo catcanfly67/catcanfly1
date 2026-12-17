@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>Anime Dance Mirror</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--ink:#2b1d4a;--sky:#ffd6ec;--mint:#c9f2ff;--pink:#ff7eb6;--cream:#fff7fb}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{font-family:"Kanit","Noto Sans Thai",system-ui,sans-serif;background:var(--ink);color:var(--cream);display:flex;flex-direction:column}
+  header{display:flex;gap:12px;align-items:center;padding:10px 16px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0 auto 0 0;font-weight:600}
+  button{font:inherit;border:0;border-radius:999px;padding:8px 16px;background:var(--pink);color:#fff;cursor:pointer;font-weight:500}
+  button.ghost{background:#4a3a72}
+  button:focus-visible{outline:3px solid #fff}
+  #status{font-size:13px;opacity:.8}
+  main{position:relative;flex:1;min-height:0;display:flex;justify-content:center;align-items:center;padding:0 12px 12px}
+  #stage{max-width:100%;max-height:100%;aspect-ratio:4/3;width:auto;height:100%;border-radius:20px;background:#fff}
+  #cam{position:absolute;right:24px;bottom:24px;width:180px;border-radius:12px;border:3px solid #fff;transform:scaleX(-1);box-shadow:0 4px 16px #0006}
+  #cam.hide{display:none}
+  @media(max-width:600px){#cam{width:110px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Anime Dance Mirror: เต้นแล้วสาวอนิเมะเต้นตาม</h1>
+  <span id="status">กด "เปิดกล้อง" แล้วถอยให้เห็นตัวเต็มๆ</span>
+  <button id="start">เปิดกล้อง</button>
+  <button id="togCam" class="ghost">ซ่อน/แสดงกล้อง</button>
+  <button id="togSkel" class="ghost">โครงกระดูก</button>
+  <button id="togHat" class="ghost">ถอด/ใส่หมวก</button>
+  <button id="togVisor" class="ghost">เปิด/ปิดกระจก</button>
+  <input id="hatColor" type="color" value="#ffc21a" title="สีหมวก" style="width:36px;height:32px;border:0;padding:0;background:none;cursor:pointer">
+</header>
+<main>
+  <canvas id="stage" width="960" height="720"></canvas>
+  <video id="cam" playsinline muted></video>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js" crossorigin="anonymous"></script>
+<script>
+const W=960,H=720;
+const cv=document.getElementById('stage'),ctx=cv.getContext('2d');
+const video=document.getElementById('cam'),statusEl=document.getElementById('status');
+let showSkel=false,hat=true,visorDown=true,helmetCol='#ffc21a';
+
+// ---------- smoothed landmarks ----------
+const P=Array.from({length:33},()=>({x:.5,y:.5,v:0}));
+const defaults={11:[.58,.35],12:[.42,.35],13:[.64,.48],14:[.36,.48],15:[.66,.6],16:[.34,.6],
+  23:[.55,.6],24:[.45,.6],25:[.56,.76],26:[.44,.76],27:[.56,.92],28:[.44,.92],
+  0:[.5,.2],7:[.54,.2],8:[.46,.2]};
+for(const k in defaults){P[k].x=defaults[k][0];P[k].y=defaults[k][1]}
+function onResults(res){
+  if(!res.poseLandmarks)return;
+  res.poseLandmarks.forEach((l,i)=>{
+    const p=P[i];p.v=l.visibility??0;
+    if(p.v>.4){p.x+=(l.x-p.x)*.6;p.y+=(l.y-p.y)*.6}
+  });
+}
+const S=i=>({x:(1-P[i].x)*W,y:P[i].y*H,v:P[i].v});
+const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+// ---------- character ----------
+const C={skin:'#ffe4d4',line:'#4a2c5a',hair:'#b99bff',hairDark:'#8e6ee6',dress:'#6aa8ff',dressDark:'#4f87e0',
+  skirt:'#ff9cc8',white:'#fff',shoe:'#c8326e',eye:'#3fa9ff'};
+const tails=[{x:300,y:200,vx:0,vy:0},{x:660,y:200,vx:0,vy:0}];
+let blinkT=0,t0=performance.now();
+
+function limb(a,b,w,col){ctx.strokeStyle=col;ctx.lineWidth=w;ctx.lineCap='round';ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}
+function dot(p,r,col){ctx.fillStyle=col;ctx.beginPath();ctx.arc(p.x,p.y,r,0,7);ctx.fill()}
+
+function draw(now){
+  const time=(now-t0)/1000;
+  // background
+  const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#ffe3f3');g.addColorStop(.6,'#d8ecff');g.addColorStop(1,'#bfe6ff');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  for(let i=0;i<14;i++){const x=(i*173+time*14*(1+i%3))%W,y=(i*97+Math.sin(time+i)*30)%H;
+    ctx.fillStyle='rgba(255,255,255,.7)';ctx.beginPath();ctx.arc(x,y,3+i%4,0,7);ctx.fill()}
+  ctx.fillStyle='rgba(255,126,182,.25)';ctx.beginPath();ctx.ellipse(W/2,H*.96,W*.3,26,0,0,7);ctx.fill();
+
+  // joints
+  const sa=S(11),sb=S(12),sm=mid(sa,sb);
+  const u=Math.max(dist(sa,sb),70);
+  let ha=S(23),hb=S(24);
+  if(ha.v<.4||hb.v<.4){ // body partly out of frame: estimate lower body
+    ha={x:sa.x*.9+sm.x*.1,y:sm.y+u*1.5};hb={x:sb.x*.9+sm.x*.1,y:sm.y+u*1.5};}
+  const hm=mid(ha,hb);
+  const ka=P[25].v>.4?S(25):{x:ha.x,y:ha.y+u*1.2};
+  const kb=P[26].v>.4?S(26):{x:hb.x,y:hb.y+u*1.2};
+  const aa=P[27].v>.4?S(27):{x:ka.x,y:ka.y+u*1.2};
+  const ab=P[28].v>.4?S(28):{x:kb.x,y:kb.y+u*1.2};
+  const ea=S(13),eb=S(14),wa=S(15),wb=S(16);
+
+  // head
+  const e1=S(7),e2=S(8),nose=S(0);
+  const eL=e1.x<e2.x?e1:e2,eR=e1.x<e2.x?e2:e1;
+  const r=clamp(dist(e1,e2)*1.15,u*.5,u*1.05);
+  const hc=mid(e1,e2);hc.y+=r*.12;
+  const ang=clamp(Math.atan2(eR.y-eL.y,eR.x-eL.x),-.7,.7);
+  const look={x:clamp((nose.x-hc.x)/r,-.6,.6),y:clamp((nose.y-hc.y)/r-.3,-.3,.4)};
+  const up=(wa.y<hc.y&&wa.v>.4)||(wb.y<hc.y&&wb.v>.4);
+  const bothUp=wa.y<hc.y&&wb.y<hc.y&&wa.v>.4&&wb.v>.4;
+
+  // twin tails (spring physics)
+  const rot=(x,y)=>({x:hc.x+x*Math.cos(ang)-y*Math.sin(ang),y:hc.y+x*Math.sin(ang)+y*Math.cos(ang)});
+  const anchors=[rot(-r*.95,-r*.2),rot(r*.95,-r*.2)];
+  const targets=[rot(-r*1.5,r*2.3),rot(r*1.5,r*2.3)];
+  tails.forEach((tl,i)=>{
+    tl.vx+=(targets[i].x-tl.x)*.07;tl.vy+=(targets[i].y-tl.y)*.07;
+    tl.vx*=.8;tl.vy*=.8;tl.x+=tl.vx;tl.y+=tl.vy;
+  });
+  // back hair
+  ctx.fillStyle=C.hairDark;ctx.beginPath();ctx.ellipse(hc.x,hc.y+r*.2,r*1.05,r*1.15,ang,0,7);ctx.fill();
+  tails.forEach((tl,i)=>{
+    const a=anchors[i];
+    const c={x:(a.x+tl.x)/2+(i?1:-1)*r*.5,y:(a.y+tl.y)/2};
+    for(const [w,col] of [[r*.62,C.hair],[r*.28,'#d6c4ff']]){
+      ctx.strokeStyle=col;ctx.lineWidth=w;ctx.lineCap='round';
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.quadraticCurveTo(c.x,c.y,tl.x,tl.y);ctx.stroke();
+    }
+  });
+
+  // legs
+  const legW=u*.22;
+  for(const [h,k,a,] of [[ha,ka,aa],[hb,kb,ab]]){
+    limb(h,k,legW,C.skin);limb(k,a,legW*.95,C.white);
+    ctx.fillStyle=C.shoe;ctx.beginPath();ctx.ellipse(a.x,a.y+legW*.3,legW*.75,legW*.45,0,0,7);ctx.fill();
+  }
+  // torso
+  ctx.fillStyle=C.dress;ctx.beginPath();
+  ctx.moveTo(sa.x,sa.y);ctx.lineTo(sb.x,sb.y);ctx.lineTo(hb.x,hb.y);ctx.lineTo(ha.x,ha.y);ctx.closePath();ctx.fill();
+  // sailor collar + ribbon
+  const chest={x:sm.x,y:sm.y+(hm.y-sm.y)*.42};
+  ctx.fillStyle=C.white;ctx.beginPath();ctx.moveTo(sa.x,sa.y);ctx.lineTo(sb.x,sb.y);ctx.lineTo(chest.x,chest.y);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#ff4f8f';ctx.beginPath();ctx.moveTo(chest.x,chest.y-u*.05);
+  ctx.lineTo(chest.x-u*.2,chest.y+u*.12);ctx.lineTo(chest.x-u*.2,chest.y-u*.12);ctx.closePath();
+  ctx.moveTo(chest.x,chest.y-u*.05);ctx.lineTo(chest.x+u*.2,chest.y+u*.12);ctx.lineTo(chest.x+u*.2,chest.y-u*.12);ctx.closePath();ctx.fill();
+  dot({x:chest.x,y:chest.y-u*.05},u*.06,'#d92f73');
+  // skirt
+  const sway=Math.sin(time*6)*0+((ha.x+hb.x)/2-hm.x);
+  const sw=dist(ha,hb)*1.15,by=hm.y+u*.75;
+  ctx.fillStyle=C.skirt;ctx.beginPath();
+  ctx.moveTo(ha.x,ha.y-u*.05);ctx.lineTo(hb.x,hb.y-u*.05);
+  ctx.lineTo(hb.x-sw*.9+(ka.x-ha.x)*.2*0,by);
+  ctx.quadraticCurveTo(hm.x,by+u*.2,ha.x+sw*.9,by);ctx.closePath();ctx.fill();
+  ctx.strokeStyle='#fff';ctx.lineWidth=4;ctx.beginPath();
+  ctx.moveTo(hb.x-sw*.9,by);ctx.quadraticCurveTo(hm.x,by+u*.2,ha.x+sw*.9,by);ctx.stroke();
+
+  // arms
+  const armW=u*.17;
+  for(const [s,e,w] of [[sa,ea,wa],[sb,eb,wb]]){
+    limb(s,e,armW,C.skin);limb(e,w,armW*.9,C.skin);
+    dot(s,armW*.85,C.dress);dot(w,armW*.75,C.skin);
+  }
+  // neck
+  limb({x:hc.x,y:hc.y+r*.8},{x:sm.x,y:sm.y},u*.2,C.skin);
+
+  // head
+  ctx.save();ctx.translate(hc.x,hc.y);ctx.rotate(ang);
+  ctx.fillStyle=C.skin;ctx.strokeStyle=C.line;ctx.lineWidth=3;
+  ctx.beginPath();ctx.ellipse(0,0,r*.9,r*1.0,0,0,7);ctx.fill();ctx.stroke();
+  const fx=look.x*r*.22,fy=look.y*r*.2;
+  // blink
+  if(now>blinkT){blinkT=now+2500+Math.random()*2500;blinkStart=now}
+  const bl=(typeof blinkStart!=='undefined'&&now-blinkStart<140)?.12:1;
+  const eyeH=r*(bothUp?.16:.3)*bl;
+  for(const sx of [-1,1]){
+    const ex=fx+sx*r*.42,ey=r*.08+fy;
+    ctx.fillStyle='#fff';ctx.beginPath();ctx.ellipse(ex,ey,r*.22,eyeH,0,0,7);ctx.fill();
+    ctx.strokeStyle=C.line;ctx.lineWidth=3;ctx.stroke();
+    if(bl>.5){
+      const gr=ctx.createLinearGradient(0,ey-eyeH,0,ey+eyeH);gr.addColorStop(0,'#2a6fd6');gr.addColorStop(1,'#8fe0ff');
+      ctx.fillStyle=gr;ctx.beginPath();ctx.ellipse(ex,ey,r*.16,eyeH*.9,0,0,7);ctx.fill();
+      dot({x:ex,y:ey},r*.07,'#1a1030');
+      dot({x:ex-r*.06,y:ey-eyeH*.4},r*.05,'#fff');dot({x:ex+r*.05,y:ey+eyeH*.3},r*.025,'#fff');
+    }
+    ctx.strokeStyle=C.line;ctx.lineWidth=3;ctx.beginPath();
+    ctx.moveTo(ex-r*.2,ey-eyeH-r*.1);ctx.quadraticCurveTo(ex,ey-eyeH-r*.2,ex+r*.2,ey-eyeH-r*.08);ctx.stroke();
+    ctx.fillStyle='rgba(255,110,150,.45)';ctx.beginPath();ctx.ellipse(ex+sx*r*.1,r*.48+fy,r*.15,r*.08,0,0,7);ctx.fill();
+  }
+  // mouth
+  ctx.strokeStyle=C.line;ctx.fillStyle='#e0456f';ctx.lineWidth=3;ctx.beginPath();
+  if(up){ctx.ellipse(fx,r*.55+fy,r*.13,r*.15,0,0,7);ctx.fill();ctx.stroke()}
+  else{ctx.moveTo(fx-r*.14,r*.5+fy);ctx.quadraticCurveTo(fx,r*.65+fy,fx+r*.14,r*.5+fy);ctx.stroke()}
+  // bangs
+  ctx.fillStyle=C.hair;ctx.beginPath();
+  ctx.moveTo(-r*.98,r*.05);ctx.bezierCurveTo(-r*1.1,-r*1.25,r*1.1,-r*1.25,r*.98,r*.05);
+  ctx.lineTo(r*.7,-r*.2);ctx.lineTo(r*.45,-r*.45);ctx.lineTo(r*.2,-r*.18);ctx.lineTo(-r*.05,-r*.5);
+  ctx.lineTo(-r*.3,-r*.18);ctx.lineTo(-r*.55,-r*.42);ctx.lineTo(-r*.72,-r*.15);ctx.closePath();ctx.fill();
+  ctx.strokeStyle=C.hairDark;ctx.lineWidth=2;ctx.stroke();
+  // full-face helmet
+  if(hat){
+    ctx.lineWidth=3.5;ctx.strokeStyle='#3a2a4a';ctx.lineJoin='round';
+    // shell with a window cut out for the visor
+    ctx.fillStyle=helmetCol;ctx.beginPath();
+    ctx.ellipse(0,r*.05,r*1.12,r*1.22,0,0,7);
+    ctx.roundRect(-r*.86,-r*.5,r*1.72,r*1.2,r*.45);
+    ctx.fill('evenodd');ctx.stroke();
+    // top stripe
+    ctx.strokeStyle='#ff7eb6';ctx.lineWidth=r*.16;ctx.lineCap='butt';
+    ctx.beginPath();ctx.moveTo(0,-r*1.13);ctx.lineTo(0,-r*.52);ctx.stroke();
+    // shell shine
+    ctx.strokeStyle='rgba(255,255,255,.65)';ctx.lineWidth=6;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(-r*.68,-r*.8);ctx.quadraticCurveTo(-r*.55,-r*1.02,-r*.3,-r*1.08);ctx.stroke();
+    // chin vents
+    ctx.strokeStyle='#3a2a4a';ctx.lineWidth=3;
+    for(let i=-1;i<=1;i++){ctx.beginPath();ctx.moveTo(i*r*.2-r*.07,r*.98);ctx.lineTo(i*r*.2+r*.07,r*.98);ctx.stroke()}
+    if(visorDown){ // tinted visor: face is faintly visible through it
+      const vg=ctx.createLinearGradient(0,-r*.5,0,r*.7);
+      vg.addColorStop(0,'rgba(20,30,70,.8)');vg.addColorStop(1,'rgba(60,90,160,.55)');
+      ctx.fillStyle=vg;ctx.beginPath();ctx.roundRect(-r*.86,-r*.5,r*1.72,r*1.2,r*.45);ctx.fill();
+      ctx.strokeStyle='rgba(255,255,255,.55)';ctx.lineWidth=5;ctx.lineCap='round';
+      ctx.beginPath();ctx.moveTo(-r*.62,-r*.26);ctx.lineTo(-r*.28,-r*.37);ctx.stroke();
+    }else{ // visor flipped up
+      ctx.fillStyle='rgba(30,40,90,.95)';ctx.strokeStyle='#3a2a4a';ctx.lineWidth=3;
+      ctx.beginPath();ctx.roundRect(-r*.78,-r*1.02,r*1.56,r*.4,r*.2);ctx.fill();ctx.stroke();
+    }
+  }else{ // bow (only when not wearing the helmet)
+    const bx=r*.55,by2=-r*.95;
+    ctx.fillStyle='#ff4f8f';ctx.beginPath();
+    ctx.moveTo(bx,by2);ctx.lineTo(bx-r*.38,by2-r*.22);ctx.lineTo(bx-r*.38,by2+r*.22);ctx.closePath();
+    ctx.moveTo(bx,by2);ctx.lineTo(bx+r*.38,by2-r*.22);ctx.lineTo(bx+r*.38,by2+r*.22);ctx.closePath();ctx.fill();
+    dot({x:bx,y:by2},r*.1,'#d92f73');
+  }
+  ctx.restore();
+
+  if(showSkel){
+    ctx.fillStyle='#00c27a';
+    for(let i=0;i<33;i++){const p=S(i);if(p.v>.4)dot(p,4,'#00c27a')}
+  }
+  requestAnimationFrame(draw);
+}
+let blinkStart;
+requestAnimationFrame(draw);
+
+// ---------- camera + pose ----------
+document.getElementById('togCam').onclick=()=>video.classList.toggle('hide');
+document.getElementById('togSkel').onclick=()=>showSkel=!showSkel;
+document.getElementById('togHat').onclick=()=>hat=!hat;
+document.getElementById('togVisor').onclick=()=>visorDown=!visorDown;
+document.getElementById('hatColor').oninput=e=>helmetCol=e.target.value;
+document.getElementById('start').onclick=async()=>{
+  try{
+    statusEl.textContent='กำลังโหลดโมเดล… (ครั้งแรกอาจใช้เวลาสักครู่)';
+    const pose=new Pose({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${f}`});
+    pose.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.5,minTrackingConfidence:.5});
+    pose.onResults(onResults);
+    const stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'},audio:false});
+    video.srcObject=stream;await video.play();
+    document.getElementById('start').style.display='none';
+    statusEl.textContent='พร้อมแล้ว! เต้นได้เลย';
+    (async function loop(){
+      if(video.readyState>=2){try{await pose.send({image:video})}catch(e){}}
+      requestAnimationFrame(loop);
+    })();
+  }catch(err){
+    statusEl.textContent='เปิดกล้องไม่ได้: '+err.message+' (ลองเปิดผ่าน localhost ดูครับ)';
+  }
+};
+</script>
+</body>
+</html>
